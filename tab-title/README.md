@@ -1,66 +1,61 @@
-# tab-title (OpenCode plugin)
+# tab-title (OpenCode V2 plugin)
 
-Terminal tab title with a status icon + an LLM-generated session label.
+Terminal tab title with a status icon + a short session label.
 
 ```
 ⋯ 💼 обновить LinkedIn   working
-⏸ 💼 обновить LinkedIn   waiting for permission (needs your attention)
+⏸ 💼 обновить LinkedIn   waiting for you (permission request / question)
 ↻ 💼 обновить LinkedIn   retrying (rate limit / transient error)
 ✳ 💼 обновить LinkedIn   idle / done
 ```
 
-The label (emoji + 2-4 words about your goal, in your language) is generated
-once per session by a background `opencode run` and cached on disk, so it
-survives restarts and always wins over OpenCode's auto-generated title.
+Requires OpenCode V2. V1 plugins don't run in V2, and the V1 version of this
+plugin is gone from this repo (see git history).
+
+## How it works
+
+In V2 the OpenCode server is a shared background service without a terminal,
+and every `opencode` TUI connects to it. So the plugin has two parts:
+
+- **`index.ts` (server)** — hooks OpenCode's session title generation
+  (`ctx.session.hook("title")`) and swaps the prompt: the title becomes
+  emoji + 1-4 words about the user's goal, in the user's language. It's
+  OpenCode's own session title, so it's stored with the session, survives
+  restarts, and shows in the session list. No background processes, no cache.
+- **`tui.ts` (TUI)** — runs in each terminal, follows the open session and
+  server events (`session.status`, `session.retry.scheduled`,
+  `permission.asked/replied`, `form.created/replied/cancelled`) and paints
+  `<icon> <title>` via `renderer.setTerminalTitle`. Subagent sessions count
+  toward the root session's status (e.g. a subagent waiting for permission
+  shows `⏸`). Before a session is opened, the tab shows the directory name.
 
 ## Install
 
 ```bash
-mkdir -p ~/.config/opencode/plugins
-cp tab-title/tab-title.ts ~/.config/opencode/plugins/
+mkdir -p ~/.config/opencode/plugins/tab-title
+cp tab-title/index.ts tab-title/tui.ts ~/.config/opencode/plugins/tab-title/
 ```
 
-The plugin needs `@opencode-ai/plugin`. If `~/.config/opencode/` has no
-`package.json` yet:
+Turn off OpenCode's own terminal title (it fights the plugin) in
+`~/.config/opencode/cli.json`:
+
+```json
+{ "terminal": { "title": false } }
+```
+
+Pick the title model (the built-in `title` agent) in
+`~/.config/opencode/opencode.json` — a model **you** have access to
+(`opencode models` lists them):
+
+```json
+{ "agents": { "title": { "model": "github-copilot/claude-sonnet-5.5" } } }
+```
+
+OpenCode picks the plugin up without a restart. Check that it's active:
 
 ```bash
-cd ~/.config/opencode
-bun init -y
-bun add @opencode-ai/plugin
+opencode api get /api/plugin | jq '.data[] | select(.id == "my.tab-title")'
 ```
 
-Disable OpenCode's native terminal title (it fights the plugin) in your shell rc:
-
-```bash
-export OPENCODE_DISABLE_TERMINAL_TITLE=1
-```
-
-## Choose your model
-
-The label model is a constant near the top of `tab-title.ts`:
-
-```ts
-const LABEL_MODEL = "github-copilot/claude-sonnet-4.6"
-```
-
-Set it to a model **you** have access to (`opencode models` lists them). A
-cheap/fast model is plenty for short labels — Sonnet is just the default.
-
-## How it works
-
-One OpenCode server = one terminal = one tab.
-
-```
-event: session.status busy/idle/retry  -> ⋯ / ✳ / ↻
-event: permission.updated/replied      -> ⏸ (highest priority)
-event: session.created/updated         -> register session, capture native title
-hook:  chat.message (first user prompt) -> spawn detached:
-                                            opencode run --pure -m <LABEL_MODEL>
-                                            -> stdout = "💼 обновить LinkedIn"
-                                            -> cache to disk, set as title forever
-```
-
-Subagent sessions (with `parentID`) are skipped so they don't hijack the tab.
-
-- Cache: `~/.config/opencode/.cache/tab-titles/<sid>.{label,title}.txt`
-- Log: `~/.config/opencode/.cache/tab-titles/label-generate.log`
+VS Code: the terminal tab shows the title only with
+`"terminal.integrated.tabs.title": "${sequence}"`.
