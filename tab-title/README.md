@@ -23,11 +23,16 @@ and every `opencode` TUI connects to it. So the plugin has two parts:
   OpenCode's own session title, so it's stored with the session, survives
   restarts, and shows in the session list. No background processes, no cache.
 - **`tui.ts` (TUI)** — runs in each terminal, follows the open session and
-  server events (`session.status`, `session.retry.scheduled`,
-  `permission.asked/replied`, `form.created/replied/cancelled`) and paints
-  `<icon> <title>` via `renderer.setTerminalTitle`. Subagent sessions count
+  paints `<icon> <title>` via `renderer.setTerminalTitle`. Busy/idle comes
+  from the TUI's session store (`data.session.status`); TUI plugins don't get
+  `session.status` / `session.idle` events. Events add the rest:
+  `session.retry.scheduled` (`↻`), `permission.asked/replied` and
+  `form.created/replied/cancelled` (`⏸`). Subagent sessions count
   toward the root session's status (e.g. a subagent waiting for permission
   shows `⏸`). Before a session is opened, the tab shows the directory name.
+
+The label prompt only applies to titles generated after install; existing
+sessions keep their old titles.
 
 ## Install
 

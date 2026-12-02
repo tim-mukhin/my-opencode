@@ -30,8 +30,11 @@ export default Plugin.define({
   setup(context) {
     const { data } = context
 
-    // Live state from server events, keyed by session ID.
-    const statusBySession = new Map<string, "busy" | "retry" | "idle">()
+    // Busy/idle comes from the TUI's session store (data.session.status):
+    // `session.status` / `session.idle` events are not delivered to TUI
+    // plugins. Events only add what the store lacks: retries and pending
+    // permission requests / questions.
+    const retrying = new Set<string>()
     const permissions = new Map<string, Set<string>>()
     const forms = new Map<string, Set<string>>()
 
@@ -50,8 +53,13 @@ export default Plugin.define({
       (data.session.permission.list(sessionID)?.length ?? 0) > 0 ||
       (data.session.form.list(sessionID)?.length ?? 0) > 0
 
-    const statusOf = (sessionID: string) =>
-      statusBySession.get(sessionID) ?? (data.session.status(sessionID) === "running" ? "busy" : "idle")
+    const running = (sessionID: string) => data.session.status(sessionID) === "running"
+
+    const forget = (sessionID: string) => {
+      retrying.delete(sessionID)
+      permissions.delete(sessionID)
+      forms.delete(sessionID)
+    }
 
     const compute = (): string => {
       const route = context.ui.router.current()
@@ -64,8 +72,8 @@ export default Plugin.define({
 
       let status: Status = "idle"
       if (ids.some(waiting)) status = "paused"
-      else if (ids.some((id) => statusOf(id) === "retry")) status = "retry"
-      else if (ids.some((id) => statusOf(id) === "busy")) status = "busy"
+      else if (ids.some((id) => retrying.has(id) && running(id))) status = "retry"
+      else if (ids.some(running)) status = "busy"
 
       const title = (data.session.get(rootID)?.title || fallback).replace(/\s+/g, " ").trim()
       return `${ICON[status]} ${title.slice(0, TITLE_MAX_LEN)}`
@@ -85,25 +93,18 @@ export default Plugin.define({
 
     const stop = data.listen(({ details: event }) => {
       switch (event.type) {
-        case "session.status": {
-          const { sessionID, status } = event.data
-          statusBySession.set(sessionID, status.type)
-          if (status.type === "idle") {
-            permissions.delete(sessionID)
-            forms.delete(sessionID)
-          }
-          break
-        }
-        case "session.idle":
-          statusBySession.set(event.data.sessionID, "idle")
-          permissions.delete(event.data.sessionID)
-          forms.delete(event.data.sessionID)
-          break
         case "session.retry.scheduled":
-          statusBySession.set(event.data.sessionID, "retry")
+          retrying.add(event.data.sessionID)
           break
-        case "session.step.started":
-          statusBySession.set(event.data.sessionID, "busy")
+        case "session.step.first-token":
+        case "session.step.ended":
+        case "session.step.failed":
+          retrying.delete(event.data.sessionID)
+          break
+        case "session.execution.succeeded":
+        case "session.execution.failed":
+        case "session.execution.interrupted":
+          forget(event.data.sessionID)
           break
         case "permission.asked":
           add(permissions, event.data.sessionID, event.data.id)
@@ -119,9 +120,7 @@ export default Plugin.define({
           remove(forms, event.data.sessionID, event.data.id)
           break
         case "session.deleted":
-          statusBySession.delete(event.data.sessionID)
-          permissions.delete(event.data.sessionID)
-          forms.delete(event.data.sessionID)
+          forget(event.data.sessionID)
           break
         default:
           return
